@@ -1,0 +1,36 @@
+name: Shifts sync
+on:
+  schedule:
+    - cron: "*/10 * * * *"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Dry run (read and compute, write nothing)"
+        type: boolean
+        default: false
+      force:
+        description: "Force (skip the safety stop)"
+        type: boolean
+        default: false
+concurrency:
+  group: shifts-sync
+  cancel-in-progress: false
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - run: node sync.mjs
+        env:
+          TENANT_ID: ${{ secrets.TENANT_ID }}
+          CLIENT_ID: ${{ secrets.CLIENT_ID }}
+          CLIENT_SECRET: ${{ secrets.CLIENT_SECRET }}
+          ACTS_AS_USER_ID: ${{ secrets.ACTS_AS_USER_ID }}
+          SP_HOST: ${{ secrets.SP_HOST }}
+          SP_SITE_PATH: ${{ secrets.SP_SITE_PATH }}
+          DRY_RUN: ${{ github.event.inputs.dry_run == 'true' && '1' || '0' }}
+          FORCE: ${{ github.event.inputs.force == 'true' && '1' || '0' }}
