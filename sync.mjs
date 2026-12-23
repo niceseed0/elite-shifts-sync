@@ -66,6 +66,10 @@ async function main() {
   if (setList) { const it = await pageAll(`/sites/${site.id}/lists/${setList.id}/items?$expand=fields&$top=200`); for (const x of it) { try { const q = JSON.parse(x.fields.QuarterlyDeadlines || "{}"); if (q.shiftsmap && Object.keys(q.shiftsmap).length) { map = q.shiftsmap; noclock = (q.noclock || []).map(String); break; } } catch (e) {} } }
   if (!Object.keys(map).length) throw new Error("No Shifts teams are linked in the portal (Team connections). Nothing to do.");
   const emps = (await pageAll(`/sites/${site.id}/lists/${empList}/items?$expand=fields&$top=2000`)).map(it => ({ id: String(it.id), name: String(it.fields.Title || "").trim(), team: it.fields.Team || "", cluster: it.fields.Cluster || "", status: it.fields.Status || "", emails: [it.fields.Email, it.fields.TeamsEmail].filter(Boolean).map(x => String(x).toLowerCase()) })).filter(e => e.name && e.status !== "Resigned");
+  const empById = new Map(emps.map(e => [e.id, e]));
+  // portal working schedules: used for people whose Shifts team has no schedule (late only, never absent)
+  const schedL = lists.find(l => l.displayName === "HR Work Schedules"), sched = new Map();
+  if (schedL) (await pageAll(`/sites/${site.id}/lists/${schedL.id}/items?$expand=fields&$top=2000`)).forEach(it => { const f = it.fields || {}; if (!f.EmployeeId) return; let weekly = {}, exceptions = {}; try { weekly = JSON.parse(f.Weekly || "{}") || {}; } catch (e) {} try { exceptions = JSON.parse(f.Exceptions || "{}") || {}; } catch (e) {} sched.set(String(f.EmployeeId), { weekly, exceptions }); });
   const byMail = new Map(); emps.forEach(e => e.emails.forEach(m => byMail.set(m, e)));
   const toPortal = new Map(); Object.entries(map).forEach(([pt, arr]) => (arr || []).forEach(x => { if (!toPortal.has(x.id)) toPortal.set(x.id, { name: x.name, portal: new Set() }); toPortal.get(x.id).portal.add(pt); }));
   log(`months ${months.join(",")} · ${emps.length} employees · ${toPortal.size} Shifts teams`);
@@ -125,6 +129,20 @@ async function main() {
     if ((c.outAt && Math.abs(dur) < 60000) || dur > 14 * 3600000) return;
     const late = Math.round((Date.parse(c.inAt) - Date.parse(s.start)) / 60000);
     if (late > GRACE && late <= MAX_LATE) want.set(e.id + "|" + ymd, { e, kind: "late", ss: hmOf(s.start), se: s.end ? hmOf(s.end) : "", in: hmOf(c.inAt) });
+  });
+  // no Shifts shift that day: use the portal schedule (late only)
+  const dow = y => new Date(y + "T00:00:00Z").getUTCDay();
+  const wOf = (sc, y) => { if (!sc) return null; const ok = w => w && hmToMin(w.s) != null && hmToMin(w.e) != null && !w.off ? { s: w.s, e: w.e } : null; const ex = sc.exceptions && sc.exceptions[y]; return ex ? ok(ex) : ok(sc.weekly && sc.weekly[String(dow(y))]); };
+  const shiftDays = new Map(); work.forEach(s => { const e = empOf(s.userId); if (e) (shiftDays.get(e.id) || shiftDays.set(e.id, new Set()).get(e.id)).add(ymdOf(s.start)); });
+  const dayFirst = new Map();
+  C.forEach(c => { const e = empOf(c.userId); if (!e) return; const y = ymdOf(c.inAt); if (!months.includes(y.slice(0, 7))) return; const k = e.id + "|" + y, cur0 = dayFirst.get(k); if (!cur0 || Date.parse(c.inAt) < Date.parse(cur0.inAt)) dayFirst.set(k, c); });
+  dayFirst.forEach((c, k) => {
+    const [id, y] = k.split("|"), e = empById.get(id);
+    if ((shiftDays.get(id) || new Set()).has(y) || (offDays.get(id) || new Set()).has(y) || want.has(k)) return;
+    const w = wOf(sched.get(id), y); if (!w) return;
+    const dur = c.outAt ? Date.parse(c.outAt) - Date.parse(c.inAt) : 0; if ((c.outAt && Math.abs(dur) < 60000) || dur > 14 * 3600000) return;
+    const late = Math.round((Date.parse(c.inAt) - (Date.parse(y + "T00:00:00Z") - TZ_MIN * 60000 + hmToMin(w.s) * 60000)) / 60000);
+    if (late > GRACE && late <= MAX_LATE) want.set(k, { e, kind: "late", ss: w.s, se: w.e, in: hmOf(c.inAt) });
   });
   // absent: a work shift that is over, nobody clocked in for it, no time off, and the person does clock in this month
   work.forEach(s => {
