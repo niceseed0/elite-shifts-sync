@@ -73,15 +73,15 @@ async function main() {
   const from0 = months[0] + "-01", lo = Date.parse(ymdAdd(from0, -1) + "T00:00:00Z") - TZ_MIN * 60000, hi = Date.parse(ymdAdd(today, 2) + "T00:00:00Z") - TZ_MIN * 60000;
   const fLo = new Date(lo).toISOString(), fHi = new Date(hi).toISOString(), inWin = iso => { const t = Date.parse(iso); return !isNaN(t) && t >= lo && t < hi; };
   const shifts = [], cards = [], offs = [], reasonName = new Map(), failedTeams = [], clockTeams = new Set();
-  for (const [tid, t] of toPortal) {
+  const readTeam = async ([tid, t]) => {
     try {
       const sch = await G(`/teams/${tid}/schedule`, { acts: true });
-      if (!sch || sch.enabled === false) { failedTeams.push(tid); log("Shifts not enabled for one team"); continue; }
+      if (!sch || sch.enabled === false) { failedTeams.push(tid); log("Shifts not enabled for one team"); return; }
       if (sch.timeClockEnabled !== false) clockTeams.add(tid);
       const [a, b, c, rs] = await Promise.all([
-        getAll(`/teams/${tid}/schedule/shifts`, `sharedShift/startDateTime ge ${fLo} and sharedShift/startDateTime lt ${fHi}`, 400),
-        getAll(`/teams/${tid}/schedule/timeCards`, `clockInEvent/dateTime ge ${fLo} and clockInEvent/dateTime lt ${fHi}`, 800),
-        getAll(`/teams/${tid}/schedule/timesOff`, `sharedTimeOff/startDateTime ge ${fLo} and sharedTimeOff/startDateTime lt ${fHi}`, 400),
+        getAll(`/teams/${tid}/schedule/shifts`, `sharedShift/startDateTime ge ${fLo}`, 400),
+        getAll(`/teams/${tid}/schedule/timeCards`, `clockInEvent/dateTime ge ${fLo}`, 800),
+        getAll(`/teams/${tid}/schedule/timesOff`, `sharedTimeOff/startDateTime ge ${fLo}`, 400),
         G(`/teams/${tid}/schedule/timeOffReasons`, { acts: true }).catch(() => ({ value: [] }))
       ]);
       (rs.value || []).forEach(x => reasonName.set(tid + "|" + x.id, x.displayName));
@@ -90,7 +90,8 @@ async function main() {
       c.forEach(x => { const o = x.sharedTimeOff; if (o && o.startDateTime && inWin(o.startDateTime)) offs.push({ tid, userId: x.userId, start: o.startDateTime, end: o.endDateTime, reasonId: o.timeOffReasonId }); });
       log(`team read: ${a.length} shifts, ${b.length} clock-ins, ${c.length} time off`);
     } catch (e) { failedTeams.push(tid); log("team failed: " + e.message.slice(0, 120)); }
-  }
+  };
+  const teamList = [...toPortal]; await readTeam(teamList[0]); await pool(teamList.slice(1), 4, readTeam); // first team alone (learns whether the date filter works), the rest 4 at a time
   if (!shifts.length && !cards.length) throw new Error("Shifts returned no data at all — stopping without changing anything.");
   // who is who
   const ids = [...new Set([...shifts, ...cards, ...offs].map(x => x.userId).filter(Boolean))], users = new Map();
